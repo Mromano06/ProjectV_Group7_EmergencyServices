@@ -45,8 +45,7 @@ services:
       Services__GatewayBaseUrl: "${GATEWAY_URL:-}"
       Services__BudgetBaseUrl: "${BUDGET_URL:-}"
       Services__TransitBaseUrl: "${TRANSIT_URL:-}"
-      Services__HrBaseUrl: "${HR_URL:-}"
-      # Registration's login for the console (SH-S01). Their live API is used when this is empty.
+      Services__HrBaseUrl: "https://cmes-staffhr-api-gtofz7g3n2z56.azurewebsites.net/"      # Registration's login for the console (SH-S01). Their live API is used when this is empty.
       Services__RegistrationBaseUrl: "${REGISTRATION_URL:-}"
       # Registration login the API uses to get the Bearer token Transit requires on POST /road-closures
       # (Transit's Integration Guide: "admin/service-level credentials"). Also sent to Budget and HR.

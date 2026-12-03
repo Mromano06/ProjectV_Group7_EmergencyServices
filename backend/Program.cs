@@ -20,7 +20,6 @@ var builder = WebApplication.CreateBuilder(args);
 /// Main File for our Program
 /// </summary>
 
-
 // When a request body fails validation (e.g. missing a [Required] field),
 // return our shared error shape { error, message, traceId } (SH-I03)
 // instead of ASP.NET's default format.
@@ -207,6 +206,16 @@ builder.Services.AddHttpClient(RegistrationServiceTokenProvider.HttpClientName, 
 builder.Services.AddSingleton<IServiceTokenProvider, RegistrationServiceTokenProvider>();
 
 builder.Services.AddScoped<IPatientTransportService, PatientTransportService>();
+
+// HR employee onboarding through their documented direct API (Entra ID bearer token).
+// Existing StaffHrClient remains registered above for the older staffing requests.
+builder.Services.AddHttpClient<HrOnboardingClient>(http =>
+{
+    var url = builder.Configuration["Services:HrBaseUrl"];
+    if (!string.IsNullOrWhiteSpace(url))
+        http.BaseAddress = new Uri(url.EndsWith('/') ? url : url + "/");
+    http.Timeout = TimeSpan.FromSeconds(5); // SH-A07
+});
 
 // Build the application after ALL services have been registered.
 var app = builder.Build();
