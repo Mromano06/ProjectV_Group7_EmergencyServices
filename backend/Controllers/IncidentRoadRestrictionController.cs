@@ -11,10 +11,11 @@ namespace MyApplication.Api.Controllers;
 
 /// <summary>
 /// ES-FR-015 / SH-C13 / PT-FR-019: tell Public Transport about incidents that block roads, so they can
-/// re-route buses. Sent to Transit's POST /api/transport/v1/road-closures (their updated Swagger, Nov 26)
-/// with our Registration Bearer token (SH-S07) and our incident ID as external_id, so:
-///   POST   = send the restriction, or update it (same incident ID -> Transit updates its record)
-///   DELETE = clear it (same incident ID, status "resolved")
+/// re-route buses, using Transit's road-closures API (updated Dec 2) with our Registration Bearer token (SH-S07).
+/// Transit keeps our incident ID as external_reference, so we look up the incident's active closure first:
+///   POST   = no active closure -> create one (POST /road-closures, Transit returns its id)
+///            already active    -> update it (PATCH /road-closures/{id}) instead of making a duplicate
+///   DELETE = resolve the active closure (PATCH /road-closures/{id} with { "status": "resolved" })
 /// </summary>
 [ApiController]
 [Route("api/emergency/v1/incidents/{incidentId:guid}/road-restriction")]
@@ -46,11 +47,26 @@ public sealed class IncidentRoadRestrictionController(
         var now = DateTime.UtcNow;
         var notice = Build(incident, request.AffectedArea.Trim(), request.RestrictionType.Trim(), ActiveStatus, now, endsAt);
 
-        if (!await transit.SendRoadClosureAsync(notice))
-            return Error(502, "transit_unavailable",
-                "Public Transport did not accept the road restriction. Try again; the incident itself is unchanged.");
+        // Already open at Transit (sent before and not resolved)? Update it rather than create a second one.
+        var existing = await transit.FindActiveRoadClosuresAsync(incident.Id.ToString());
+        if (existing is null) return TransitUnavailable("road restriction");
 
-        logger.LogInformation("Road restriction for incident {IncidentId} sent to Transit by {User}", incident.Id, CurrentUserId());
+        bool accepted;
+        if (existing.Count == 0)
+        {
+            accepted = await transit.CreateRoadClosureAsync(notice) is not null;
+        }
+        else
+        {
+            accepted = true;
+            var update = TransitRoadClosureUpdate.From(notice);
+            foreach (var closureId in existing)
+                accepted &= await transit.UpdateRoadClosureAsync(closureId, update);
+        }
+        if (!accepted) return TransitUnavailable("road restriction");
+
+        logger.LogInformation("Road restriction for incident {IncidentId} {Action} at Transit by {User}",
+            incident.Id, existing.Count == 0 ? "created" : "updated", CurrentUserId());
         return Ok(new RoadRestrictionResult(incident.Id, true, now, ActiveStatus));
     }
 
@@ -64,19 +80,28 @@ public sealed class IncidentRoadRestrictionController(
         if (incident is null) return Error(404, "incident_not_found", "Incident not found.");
 
         var now = DateTime.UtcNow;
-        // Transit's Integration Guide: resolving is just the same external_id, a title and status "resolved".
-        var resolution = new TransitRoadClosureResolution(
-            ExternalId: incident.Id.ToString(),
-            Title: $"{incident.Type} emergency – road reopened",
-            Status: ClearedStatus);
+        var existing = await transit.FindActiveRoadClosuresAsync(incident.Id.ToString());
+        if (existing is null) return TransitUnavailable("update");
 
-        if (!await transit.ResolveRoadClosureAsync(resolution))
-            return Error(502, "transit_unavailable",
-                "Public Transport did not accept the update. Try again; the incident itself is unchanged.");
+        // Nothing open at Transit for this incident: the road already counts as open there.
+        if (existing.Count == 0)
+        {
+            logger.LogInformation("No active road closure at Transit for incident {IncidentId}; nothing to resolve.", incident.Id);
+            return Ok(new RoadRestrictionResult(incident.Id, false, now, ClearedStatus));
+        }
+
+        var accepted = true;
+        foreach (var closureId in existing)
+            accepted &= await transit.UpdateRoadClosureAsync(closureId, TransitRoadClosureUpdate.Resolved());
+        if (!accepted) return TransitUnavailable("update");
 
         logger.LogInformation("Road restriction for incident {IncidentId} cleared at Transit by {User}", incident.Id, CurrentUserId());
         return Ok(new RoadRestrictionResult(incident.Id, true, now, ClearedStatus));
     }
+
+    private IActionResult TransitUnavailable(string what) =>
+        Error(502, "transit_unavailable",
+            $"Public Transport did not accept the {what}. Try again; the incident itself is unchanged.");
 
     /// <summary>Our incident in the shape of Transit's POST /road-closures body.</summary>
     private TransitRoadClosure Build(Incident incident, string affectedArea, string restrictionType,

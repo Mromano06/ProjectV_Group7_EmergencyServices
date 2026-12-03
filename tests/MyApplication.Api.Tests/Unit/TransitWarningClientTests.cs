@@ -144,21 +144,22 @@ public class TransitWarningClientTests
     // TC-TRN-07
     [Fact]
     [Trait("Requirement", "ES-FR-015")]
-    public async Task RoadClosure_GoesToTransitsRoadClosures_WithBearerToken_AddressAndValidUntil()
+    public async Task CreatingAClosure_PostsToRoadClosures_AndReturnsTransitsId()
     {
         var gateway = new FakeGateway();
-        gateway.Respond(HttpMethod.Post, "/" + TransitWarningClient.DefaultRoadClosurePath, HttpStatusCode.Created);
+        gateway.Respond(HttpMethod.Post, "/" + TransitWarningClient.DefaultRoadClosurePath, HttpStatusCode.Created,
+            new { id = 42, status = "active" });
 
-        var sent = await MakeClient(gateway).SendRoadClosureAsync(Closure);
+        var id = await MakeClient(gateway).CreateRoadClosureAsync(Closure);
 
-        Assert.True(sent);
+        Assert.Equal(42L, id);                                                           // saved to PATCH later
         var request = Assert.Single(gateway.Requests);
         Assert.Equal("/api/transport/v1/road-closures", request.PathAndQuery);          // Transit Swagger (Nov 26)
         Assert.Equal($"Bearer {FakeServiceTokenProvider.Token}", request.Authorization); // SH-S07, required
         Assert.Contains("\"address\":{\"streetNumber\":\"100\",\"streetName\":\"Main St\",\"city\":\"Cambridge\",\"postalCode\":\"N1R 1A1\"}",
             request.Body);                                                                // SH-I06, required
         Assert.Contains("\"valid-until\":1795656600", request.Body);                     // epoch seconds, required
-        Assert.Contains($"\"external_id\":\"{Closure.ExternalId}\"", request.Body);   // idempotent upsert
+        Assert.Contains($"\"external_id\":\"{Closure.ExternalId}\"", request.Body);   // kept as external_reference
         Assert.Contains("\"source_service\":\"emergency\"", request.Body);
         Assert.Contains("\"affected_segments\":[\"Main St\"]", request.Body);
         Assert.Contains("\"latitude\":43.3601", request.Body);
@@ -175,35 +176,99 @@ public class TransitWarningClientTests
     [InlineData(HttpStatusCode.Unauthorized)] // token missing, expired or not accepted
     [InlineData(HttpStatusCode.Forbidden)]
     [Trait("Requirement", "SH-A07")]
-    public async Task RoadClosure_TransitRefuses_ReturnsFalse(HttpStatusCode status)
+    public async Task CreatingAClosure_TransitRefuses_ReturnsNull(HttpStatusCode status)
     {
         var gateway = new FakeGateway();
         gateway.Respond(HttpMethod.Post, "/" + TransitWarningClient.DefaultRoadClosurePath, status, new { error = "no" });
 
-        Assert.False(await MakeClient(gateway).SendRoadClosureAsync(Closure));
+        Assert.Null(await MakeClient(gateway).CreateRoadClosureAsync(Closure));
     }
 
     // TC-TRN-09
     [Fact]
     [Trait("Requirement", "ES-FR-015")]
-    public async Task ResolvingAClosure_SendsOnlyExternalIdTitleAndStatus()
+    public async Task ResolvingAClosure_PatchesItById_WithOnlyTheStatus()
     {
         var gateway = new FakeGateway();
-        gateway.Respond(HttpMethod.Post, "/" + TransitWarningClient.DefaultRoadClosurePath, HttpStatusCode.OK);
+        gateway.Respond(HttpMethod.Patch, "/api/transport/v1/road-closures/42", HttpStatusCode.OK);
 
-        var sent = await MakeClient(gateway).ResolveRoadClosureAsync(
-            new TransitRoadClosureResolution(Closure.ExternalId, "Fire emergency – road reopened", "resolved"));
+        var sent = await MakeClient(gateway).UpdateRoadClosureAsync(42, TransitRoadClosureUpdate.Resolved());
 
         Assert.True(sent);
         var request = Assert.Single(gateway.Requests);
-        Assert.Equal("/api/transport/v1/road-closures", request.PathAndQuery);          // same endpoint as create
+        Assert.Equal("PATCH", request.Method);
+        Assert.Equal("/api/transport/v1/road-closures/42", request.PathAndQuery);       // Transit's id
         Assert.Equal($"Bearer {FakeServiceTokenProvider.Token}", request.Authorization);
+        Assert.Equal("{\"status\":\"resolved\"}", request.Body);                       // nothing else
+    }
+
+    // TC-TRN-10
+    [Fact]
+    [Trait("Requirement", "ES-FR-015")]
+    public async Task UpdatingAClosure_SendsOnlyFieldsTransitsPatchAccepts()
+    {
+        var gateway = new FakeGateway();
+        gateway.Respond(HttpMethod.Patch, "/api/transport/v1/road-closures/42", HttpStatusCode.OK);
+
+        Assert.True(await MakeClient(gateway).UpdateRoadClosureAsync(42, TransitRoadClosureUpdate.From(Closure)));
+
+        var request = Assert.Single(gateway.Requests);
         Assert.NotNull(request.Body);
         using var body = System.Text.Json.JsonDocument.Parse(request.Body);
-        Assert.Equal(new[] { "external_id", "title", "status" },                         // Transit 400s on unknown fields
+        Assert.Equal(                                                                     // Transit 400s on unknown fields
+            new[] { "status", "title", "description", "address", "affected_area", "affected_segments", "start_time", "valid-until" },
             body.RootElement.EnumerateObject().Select(p => p.Name));
-        Assert.Equal(Closure.ExternalId, body.RootElement.GetProperty("external_id").GetString());
-        Assert.Equal("resolved", body.RootElement.GetProperty("status").GetString());
+        Assert.Equal(1795656600, body.RootElement.GetProperty("valid-until").GetInt64());
+    }
+
+    // TC-TRN-11
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.BadRequest)]
+    [Trait("Requirement", "SH-A07")]
+    public async Task UpdatingAClosure_TransitRefuses_ReturnsFalse(HttpStatusCode status)
+    {
+        var gateway = new FakeGateway();
+        gateway.Respond(HttpMethod.Patch, "/api/transport/v1/road-closures/42", status, new { error = "no" });
+
+        Assert.False(await MakeClient(gateway).UpdateRoadClosureAsync(42, TransitRoadClosureUpdate.Resolved()));
+    }
+
+    // TC-TRN-12
+    [Fact]
+    [Trait("Requirement", "ES-FR-015")]
+    public async Task FindingOurClosures_MatchesTheIncidentId_AndOnlyActiveOnes()
+    {
+        var gateway = new FakeGateway();
+        var incident = Closure.ExternalId;
+        gateway.Respond(HttpMethod.Get, "/api/transport/v1/road-closures?source_service=emergency&status=active",
+            HttpStatusCode.OK, new object[]
+            {
+                new { id = 41, status = "resolved", external_reference = incident },  // already reopened
+                new { id = 42, status = "active", external_reference = incident },    // ours
+                new { id = 43, status = "active", external_reference = "someone-else" },
+                new { id = 44, status = "active" },                                    // no reference at all
+            });
+
+        var ids = await MakeClient(gateway).FindActiveRoadClosuresAsync(incident);
+
+        Assert.Equal(new long[] { 42 }, ids);
+        var request = Assert.Single(gateway.Requests);
+        Assert.Equal("GET", request.Method);
+        Assert.Null(request.Authorization);                                              // public endpoint
+    }
+
+    // TC-TRN-13
+    [Theory]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    [InlineData(HttpStatusCode.ServiceUnavailable)]
+    [Trait("Requirement", "SH-A07")]
+    public async Task FindingOurClosures_TransitDown_ReturnsNull(HttpStatusCode status)
+    {
+        var gateway = new FakeGateway();
+        gateway.Respond(HttpMethod.Get, "/api/transport/v1/road-closures?source_service=emergency&status=active", status);
+
+        Assert.Null(await MakeClient(gateway).FindActiveRoadClosuresAsync(Closure.ExternalId));
     }
 
     private sealed class MissingTokenProvider : IServiceTokenProvider

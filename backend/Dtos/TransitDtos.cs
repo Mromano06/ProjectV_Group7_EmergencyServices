@@ -20,8 +20,9 @@ public sealed record RoadRestrictionRequest(
 /// What we POST to Public Transport (ES-FR-015, SH-C13, PT-FR-019):
 /// POST /api/transport/v1/road-closures, from Transit's updated Swagger (Nov 26).
 /// Transit requires the SH-I06 <see cref="Address"/> object and <see cref="ValidUntil"/>; everything else is optional.
-/// ExternalId is our incident ID, so sending again for the same incident updates their record
-/// instead of making a new one (they answer 201 created / 200 updated).
+/// Since Transit's update of Dec 2, this POST always creates a new closure (201) and returns its numeric id.
+/// ExternalId (our incident ID) is kept by Transit as external_reference, which is how we find the closure
+/// again to update or resolve it with PATCH /road-closures/{id} (see <see cref="TransitRoadClosureUpdate"/>).
 /// No external_reference: Transit treats it as a second ID and rejects it when it differs from
 /// external_id ("external_id conflicts with external_reference", 400).
 /// No end_time either: Transit takes valid-until OR end_time, not both ("provide either valid-until or
@@ -61,14 +62,55 @@ public sealed record TransitRoadClosure(
 }
 
 /// <summary>
-/// What we POST to Transit's /road-closures when the road is open again (their Integration Guide, Nov 26):
-/// the same external_id with status "resolved". Only these three fields: Transit rejects unknown fields
-/// with 400, and a resolve needs no address or valid-until.
+/// What we send to Transit's PATCH /api/transport/v1/road-closures/{id} (their update of Dec 2) to change
+/// or resolve a closure, using the numeric id Transit gave it. Only the fields we set are sent (nulls are
+/// left out), and Transit keeps everything else, including the routes and stops it matched.
+/// Only fields Transit's PATCH lists: it rejects unknown fields with 400, so no external_id,
+/// source_service, type or coordinates here.
 /// </summary>
-public sealed record TransitRoadClosureResolution(
-    [property: JsonPropertyName("external_id")] string ExternalId,
-    [property: JsonPropertyName("title")] string Title,
-    [property: JsonPropertyName("status")] string Status);
+public sealed record TransitRoadClosureUpdate
+{
+    [JsonPropertyName("status"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Status { get; init; }
+
+    [JsonPropertyName("title"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Title { get; init; }
+
+    [JsonPropertyName("description"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Description { get; init; }
+
+    [JsonPropertyName("address"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SharedAddress? Address { get; init; }
+
+    [JsonPropertyName("affected_area"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AffectedArea { get; init; }
+
+    [JsonPropertyName("affected_segments"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? AffectedSegments { get; init; }
+
+    [JsonPropertyName("start_time"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? StartTime { get; init; }
+
+    /// <summary>Same hyphenated name and epoch seconds as on create.</summary>
+    [JsonPropertyName("valid-until"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? ValidUntil { get; init; }
+
+    /// <summary>The road is open again: just { "status": "resolved" }.</summary>
+    public static TransitRoadClosureUpdate Resolved() => new() { Status = "resolved" };
+
+    /// <summary>Sending a restriction again while it's still open: update the existing closure with the new details.</summary>
+    public static TransitRoadClosureUpdate From(TransitRoadClosure closure) => new()
+    {
+        Status = closure.Status,
+        Title = closure.Title,
+        Description = closure.Description,
+        Address = closure.Address,
+        AffectedArea = closure.AffectedArea,
+        AffectedSegments = closure.AffectedSegments,
+        StartTime = closure.StartTime,
+        ValidUntil = closure.ValidUntil,
+    };
+}
 
 /// <summary>Our reply after Transit accepted the notice. Status is "active" (sent or updated) or "resolved" (cleared).</summary>
 public sealed record RoadRestrictionResult(Guid IncidentId, bool SentToTransit, DateTime SentAt, string Status);

@@ -6,8 +6,8 @@ namespace MyApplication.Api.Tests.Integration;
 
 /// <summary>
 /// ES-FR-015 / SH-C13 / PT-FR-019: marking an incident as road-restricting tells Public Transport
-/// (POST /api/transport/v1/road-closures, their Swagger of Nov 26). Sending again updates it
-/// and DELETE clears it, always with the same incident ID (external_id).
+/// (POST /api/transport/v1/road-closures, which returns Transit's id). Sending again while it's still
+/// open updates that closure, and DELETE resolves it, both with PATCH /road-closures/{id} (Transit, Dec 2).
 /// </summary>
 [Trait("Category", "Integration")]
 [Trait("Area", "External services")]
@@ -37,6 +37,9 @@ public class RoadRestrictionApiTests : IClassFixture<EmergencyApiFactory>
 
     private List<TransitRoadClosure> SentFor(Guid incidentId) =>
         _factory.Transit.SentClosures.Where(n => n.ExternalId == incidentId.ToString()).ToList();
+
+    private List<FakeTransitClient.SentUpdate> UpdatesFor(Guid incidentId) =>
+        _factory.Transit.SentUpdates.Where(u => u.IncidentId == incidentId.ToString()).ToList();
 
     // TC-API-RR-01
     [Fact]
@@ -70,7 +73,7 @@ public class RoadRestrictionApiTests : IClassFixture<EmergencyApiFactory>
     // TC-API-RR-08
     [Fact]
     [Trait("Requirement", "ES-FR-015")]
-    public async Task SendingAgain_UpdatesTheSameIncidentAtTransit()
+    public async Task SendingAgain_PatchesTheSameClosure_InsteadOfCreatingAnother()
     {
         var incident = await _dispatcher.CreateIncidentAsync();
         await (await _dispatcher.PostAsJsonAsync(Url(incident.Id), Restriction())).ExpectAsync(HttpStatusCode.OK);
@@ -83,17 +86,18 @@ public class RoadRestrictionApiTests : IClassFixture<EmergencyApiFactory>
             estimatedEndAt = later
         })).ExpectAsync(HttpStatusCode.OK);
 
-        var sent = SentFor(incident.Id);
-        Assert.Equal(2, sent.Count);                                   // same external_id both times
-        Assert.Equal("King St W at Water St only", sent[1].AffectedArea);
-        Assert.Contains("Lane closure", sent[1].Title);
-        Assert.Equal(TransitRoadClosure.UnixSeconds(later), sent[1].ValidUntil);
+        Assert.Single(SentFor(incident.Id));                          // created once (POST always creates now)
+        var update = Assert.Single(UpdatesFor(incident.Id)).Update;    // then PATCH /road-closures/{id}
+        Assert.Equal("King St W at Water St only", update.AffectedArea);
+        Assert.Contains("Lane closure", update.Title);
+        Assert.Equal(TransitRoadClosure.UnixSeconds(later), update.ValidUntil);
+        Assert.Equal("active", update.Status);
     }
 
     // TC-API-RR-09
     [Fact]
     [Trait("Requirement", "ES-FR-015")]
-    public async Task ClearingTheRestriction_SendsTheSameIncidentAsResolved()
+    public async Task ClearingTheRestriction_PatchesTheClosureToResolved()
     {
         var incident = await _dispatcher.CreateIncidentAsync();
         await (await _dispatcher.PostAsJsonAsync(Url(incident.Id), Restriction())).ExpectAsync(HttpStatusCode.OK);
@@ -102,9 +106,60 @@ public class RoadRestrictionApiTests : IClassFixture<EmergencyApiFactory>
             .ExpectAsync<RoadRestrictionResult>(HttpStatusCode.OK);
 
         Assert.Equal("resolved", result.Status);
-        var cleared = Assert.Single(_factory.Transit.SentResolutions, r => r.ExternalId == incident.Id.ToString());
-        Assert.Equal("resolved", cleared.Status);                                   // same external_id, resolved
-        Assert.Contains("Fire emergency", cleared.Title);
+        Assert.True(result.SentToTransit);
+        var cleared = Assert.Single(UpdatesFor(incident.Id));
+        Assert.Equal("resolved", cleared.Update.Status);                            // just { "status": "resolved" }
+        Assert.Null(cleared.Update.Title);
+        Assert.Equal("resolved", _factory.Transit.StatusOf(cleared.ClosureId));     // Transit's closure is resolved
+    }
+
+    // TC-API-RR-11
+    [Fact]
+    [Trait("Requirement", "ES-FR-015")]
+    public async Task ClearingWhenNothingIsOpenAtTransit_Returns200_WithoutSending()
+    {
+        var incident = await _dispatcher.CreateIncidentAsync();
+
+        var result = await (await _dispatcher.DeleteAsync(Url(incident.Id)))
+            .ExpectAsync<RoadRestrictionResult>(HttpStatusCode.OK);
+
+        Assert.Equal("resolved", result.Status);
+        Assert.False(result.SentToTransit);                                         // nothing to resolve
+        Assert.Empty(UpdatesFor(incident.Id));
+    }
+
+    // TC-API-RR-12
+    [Fact]
+    [Trait("Requirement", "ES-FR-015")]
+    public async Task SendingAfterTheRoadReopened_CreatesANewClosure()
+    {
+        var incident = await _dispatcher.CreateIncidentAsync();
+        await (await _dispatcher.PostAsJsonAsync(Url(incident.Id), Restriction())).ExpectAsync(HttpStatusCode.OK);
+        await (await _dispatcher.DeleteAsync(Url(incident.Id))).ExpectAsync(HttpStatusCode.OK);
+
+        await (await _dispatcher.PostAsJsonAsync(Url(incident.Id), Restriction())).ExpectAsync(HttpStatusCode.OK);
+
+        Assert.Equal(2, SentFor(incident.Id).Count);                                // the old one stays resolved
+    }
+
+    // TC-API-RR-13
+    [Fact]
+    [Trait("Requirement", "SH-A07")]
+    public async Task ClearingWhenTransitIsDown_Returns502()
+    {
+        var incident = await _dispatcher.CreateIncidentAsync();
+        await (await _dispatcher.PostAsJsonAsync(Url(incident.Id), Restriction())).ExpectAsync(HttpStatusCode.OK);
+        _factory.Transit.ShouldSucceed = false;
+        try
+        {
+            var response = await _dispatcher.DeleteAsync(Url(incident.Id));
+
+            Assert.Equal("transit_unavailable", await response.ExpectErrorAsync(HttpStatusCode.BadGateway));
+        }
+        finally
+        {
+            _factory.Transit.ShouldSucceed = true;
+        }
     }
 
     // TC-API-RR-10
