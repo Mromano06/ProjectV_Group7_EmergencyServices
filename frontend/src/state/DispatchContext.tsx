@@ -27,6 +27,9 @@ import { SEVERITY_LABEL, formatDuration, formatUntil } from '../utils/Labels';
 // appear within 15 seconds without reloading the page.
 export const DATA_POLL_MS = 5000;
 export const WARNING_POLL_MS = 30000;
+const FALLBACK_RELEASE_COUNT = 1;
+
+const hrUnreachable = (e: unknown) => !(e instanceof ApiError) || e.status >= 500;
 
 type NewLog = Omit<LogEntry, 'id'>;
 const MAX_LOGS = 300;
@@ -658,22 +661,38 @@ export function DispatchProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const requestUnits = async (picked: Unit[]) => {
+const requestUnits = async (picked: Unit[]) => {
   const results = await Promise.allSettled(picked.map((u) => emergencyApi.requestUnit(u)));
   const okIds = picked.filter((_, i) => results[i].status === 'fulfilled').map((u) => u.id);
-  if (okIds.length) dispatch({ type: 'RELEASE_UNITS', ids: okIds });
-  const errors = results
-    .filter((r): r is PromiseRejectedResult => r.status === 'rejected')
-    .map((r) => messageOf(r.reason));
-  log({
-    level: errors.length ? 'warning' : 'success',
-    category: 'unit',
-    message: errors.length
-      ? `${errors.length} of ${picked.length} unit requests to HR failed`
-      : `HR released ${picked.length} unit(s)`,
-    details: [...new Set(errors)],
-  });
-  return errors.length;
+  const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+
+  // Nothing got through and every failure looks like "HR is down": release a unit locally.
+  const useFallback =
+    okIds.length === 0 && rejected.length > 0 && rejected.every((r) => hrUnreachable(r.reason));
+  const fallbackIds = useFallback
+    ? picked.slice(0, FALLBACK_RELEASE_COUNT).map((u) => u.id)
+    : [];
+
+  const releaseIds = [...okIds, ...fallbackIds];
+  if (releaseIds.length) dispatch({ type: 'RELEASE_UNITS', ids: releaseIds });
+
+  const errors = [...new Set(rejected.map((r) => messageOf(r.reason)))];
+  if (useFallback) {
+    log({
+      level: 'warning', category: 'unit',
+      message: `HR unreachable: released ${fallbackIds.length} unit(s) locally without HR confirmation`,
+      details: errors,
+    });
+  } else {
+    log({
+      level: rejected.length ? 'warning' : 'success', category: 'unit',
+      message: rejected.length
+        ? `${rejected.length} of ${picked.length} unit requests to HR failed`
+        : `HR released ${picked.length} unit(s)`,
+      details: errors,
+    });
+  }
+  return picked.length - releaseIds.length;   // units that did not get released
 };
 
   const cancelDispatch = (id: number) => dispatch({ type: 'CANCEL', id, now: Date.now() });
