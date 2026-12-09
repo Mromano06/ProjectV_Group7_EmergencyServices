@@ -734,3 +734,16 @@
 .stats-table th, .stats-table td { padding: 4px 0; border-bottom: 1px solid var(--panel-line); }
 .stats-table th { font-weight: normal; text-align: left; }
 .stats-table td { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* ---------- Request units from HR ---------- */
+.request-dialog { width: min(420px, calc(100vw - 32px)); }
+.request-dialog .panel-list { max-height: 50vh; }
+.request-dialog .unit-item { cursor: pointer; }
+.request-dialog .unit-item input { flex: 0 0 auto; accent-color: var(--accent); }
+.request-dialog .unit-item:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--panel-line);
+}
+.request-dialog .unit-item:has(input:disabled) { opacity: 0.45; cursor: not-allowed; }
+.request-dialog .panel-btn:focus-visible,
+.request-dialog .send-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

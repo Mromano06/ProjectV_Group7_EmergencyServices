@@ -15,6 +15,12 @@ import { parseUtc } from '../utils/Labels';
 
 const BASE = '/api/emergency/v1';
 
+const PROFESSION_FOR_UNIT: Record<string, 'Firefighter' | 'Paramedic'> = {
+  Ambulance: 'Paramedic',
+  Engine: 'Firefighter',
+  Ladder: 'Firefighter',
+};
+
 // ---------- JSON shapes sent by the API (camelCase of the C# DTOs) ----------
 
 export interface PagedResult<T> { items: T[]; page: number; pageSize: number; totalCount: number }
@@ -146,6 +152,12 @@ export const emergencyApi = {
   simulateWarning: () => apiRequest<WeatherWarningDto>('POST', `${BASE}/weather-warnings/simulate`),
   getStats: (from: string, to: string) =>
     apiRequest<StatsDto>('GET', `${BASE}/stats?${new URLSearchParams({ from, to })}`),
+  requestUnit: (unit: Unit) =>
+  apiRequest<unknown>('POST', `${BASE}/staff/requests`, {
+    action: 'Hire',
+    staffId: unit.id,
+    profession: PROFESSION_FOR_UNIT[unit.type] ?? 'Firefighter',
+  }),
 };
 
 // ---------- Converters ----------

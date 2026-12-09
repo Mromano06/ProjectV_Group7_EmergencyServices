@@ -63,6 +63,7 @@ interface State {
   effects: Effect[];
   nextEffectId: number;
   nextLogId: number;
+  releasedUnitIds: string[]
 }
 
 type Action =
@@ -79,7 +80,8 @@ type Action =
   | { type: 'LOG'; entry: NewLog }
   | { type: 'BUSY'; busy: boolean }
   | { type: 'EFFECTS_TAKEN'; ids: number[] }
-  | { type: 'CLEAR_LOG' };
+  | { type: 'CLEAR_LOG' }
+  | { type: 'RELEASE_UNITS'; ids: string[] };
 
 // Adds entries (given oldest -> newest) to the top of the log
 function withLogs(state: State, entries: NewLog[]): State {
@@ -223,6 +225,9 @@ function reducer(state: State, action: Action): State {
       }
       return { ...state, selectedUnitId: action.id };
     }
+
+    case 'RELEASE_UNITS':
+     return { ...state, releasedUnitIds: [...new Set([...state.releasedUnitIds, ...action.ids])] };
 
     case 'SEND': {
       const { notice, unit, travelMs } = action;
@@ -447,6 +452,7 @@ function createInitialState(): State {
     effects: [],
     nextEffectId: 1,
     nextLogId: 1,
+    releasedUnitIds: [],
   };
 }
 
@@ -497,6 +503,8 @@ interface DispatchStore {
   clearLog: () => void;
   /** Adds an entry to the event log (e.g. "Road closure sent to Transit"). */
   logEvent: (entry: Omit<NewLog, 'time'>) => void;
+  requestUnits: (units: Unit[]) => Promise<number>;
+  releasedUnitIds: string[];
 }
 
 const DispatchContext = createContext<DispatchStore | null>(null);
@@ -650,6 +658,24 @@ export function DispatchProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const requestUnits = async (picked: Unit[]) => {
+  const results = await Promise.allSettled(picked.map((u) => emergencyApi.requestUnit(u)));
+  const okIds = picked.filter((_, i) => results[i].status === 'fulfilled').map((u) => u.id);
+  if (okIds.length) dispatch({ type: 'RELEASE_UNITS', ids: okIds });
+  const errors = results
+    .filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+    .map((r) => messageOf(r.reason));
+  log({
+    level: errors.length ? 'warning' : 'success',
+    category: 'unit',
+    message: errors.length
+      ? `${errors.length} of ${picked.length} unit requests to HR failed`
+      : `HR released ${picked.length} unit(s)`,
+    details: [...new Set(errors)],
+  });
+  return errors.length;
+};
+
   const cancelDispatch = (id: number) => dispatch({ type: 'CANCEL', id, now: Date.now() });
 
   const addTestNotice = async () => {
@@ -689,8 +715,9 @@ export function DispatchProvider({ children }: { children: ReactNode }) {
         busy: state.busy,
         selectedNoticeId: state.selectedNoticeId,
         selectedUnitId: state.selectedUnitId,
+        releasedUnitIds: state.releasedUnitIds,
         selectNotice, selectUnit, sendSelected, cancelDispatch, addTestNotice,
-        addTestWarning, refresh, clearLog, logEvent: log,
+        addTestWarning, refresh, clearLog, logEvent: log, requestUnits, 
       }}
     >
       {children}

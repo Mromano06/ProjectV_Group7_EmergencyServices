@@ -9,6 +9,7 @@
 import { useAuth } from '../auth/AuthContext';
 import { canManageDispatch } from '../auth/Permissions';
 import { useDispatchStore } from '../state/DispatchContext';
+import RequestUnitsDialog from '../components/RequestUnitsDialog';
 import UnitBadge from '../components/UnitBadge';
 import '../styles/Panels.css';
 /**
@@ -18,13 +19,16 @@ import '../styles/Panels.css';
  */
 export default function AvailableUnits() {
   const { user } = useAuth();
-  const { units, notices, selectedNoticeId, selectedUnitId, selectUnit, sendSelected, busy } =
-    useDispatchStore();
+  const { units, notices, selectedNoticeId, selectedUnitId, selectUnit, sendSelected, 
+    releasedUnitIds, busy } = useDispatchStore();
   const canManage = canManageDispatch(user.role);
+  const canRequestUnits = user.role === 'Admin';
+//  const canRequestUnits = canManage
 
-  const available = units
-    .filter((u) => u.active && u.status === 'Available')
-    .sort((a, b) => a.type.localeCompare(b.type) || a.callSign.localeCompare(b.callSign));
+const released = new Set(releasedUnitIds);
+const available = units
+  .filter((u) => u.active && u.status === 'Available' && released.has(u.id))
+  .sort((a, b) => a.type.localeCompare(b.type) || a.callSign.localeCompare(b.callSign));
 
   const notice = notices.find((n) => n.id === selectedNoticeId) ?? null;
   const selectedUnit = available.find((u) => u.id === selectedUnitId) ?? null;
@@ -35,6 +39,11 @@ export default function AvailableUnits() {
     <section className="panel panel-available" aria-label="Available units">
       <header className="panel-header">
         <h2>Available units ({available.length})</h2>
+        {canRequestUnits && (
+          <div className="panel-header-actions">
+            <RequestUnitsDialog />
+          </div>
+        )}
       </header>
 
       <div className={`destination${notice ? '' : ' destination-empty'}`}>
