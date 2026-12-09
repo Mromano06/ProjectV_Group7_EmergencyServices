@@ -14,12 +14,13 @@ export default function RequestUnitsDialog() {
   const toggle = (id: string) =>
     setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : p.length < MAX ? [...p, id] : p));
 
-  const submit = async () => {
-    setSending(true);
-    const failed = await requestUnits(requestable.filter((u) => picked.includes(u.id)));
-    setSending(false);
-    if (failed === 0) { setPicked([]); ref.current?.close(); }
-  };
+    const submit = async () => {
+        setSending(true);
+        const failed = await requestUnits(requestable.filter((u) => picked.includes(u.id)));
+        setSending(false);
+        setPicked([]);                          // always reset
+        if (failed === 0) ref.current?.close();
+    };
 
   return (
     <>
