@@ -14,7 +14,7 @@ namespace MyApplication.Api.Clients;
 /// HR owns employee records; this client never reads HR's database.
 /// Kept separate from the older StaffHrClient until its legacy routes are migrated.
 /// </summary>
-public sealed class HrOnboardingClient(HttpClient http, IConfiguration config)
+public sealed class HrOnboardingClient(HttpClient http, IConfiguration config, IHostEnvironment environment)
 {
     private static readonly JsonSerializerOptions JsonOptions = CreateJsonOptions();
 
@@ -48,9 +48,22 @@ public sealed class HrOnboardingClient(HttpClient http, IConfiguration config)
 
         // Do not invent titles such as 'Firefighter - Driving'.
         // HR must agree to the exact titles and the HR serviceId must be discovered first.
+        // Prevent a Firefighter being assigned to HR's Paramedic Service (or vice versa).
+        // These IDs come from HR's EMS services endpoint and remain configurable.
+        if (!string.Equals(input.HomeDepartmentCode?.Trim(), "EMS", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Emergency staff must have homeDepartmentCode 'EMS'.");
+
+        var serviceKey = input.Profession.Value.ToString();
+        var expectedServiceId = config.GetValue<int>($"Hr:ServiceIds:{serviceKey}");
+        if (expectedServiceId <= 0)
+            throw new ExternalServiceException($"HR service ID mapping for {serviceKey} is not configured.", 503);
+        if (input.ServiceId != expectedServiceId)
+            throw new ArgumentException($"{serviceKey} must use HR serviceId {expectedServiceId} (configured Fire & Rescue / Paramedic Service).");
+
         var roleKey = $"{input.Profession.Value}{input.Mobility.Value}";
         var roleTitle = config[$"Hr:RoleTitles:{roleKey}"];
-        if (string.IsNullOrWhiteSpace(roleTitle))
+        if (string.IsNullOrWhiteSpace(roleTitle) ||
+            roleTitle.Equals("CONFIRMED_HR_ROLE_TITLE", StringComparison.OrdinalIgnoreCase))
             throw new ExternalServiceException(
                 $"HR role title mapping for {roleKey} has not been configured.", 503);
 
@@ -92,16 +105,21 @@ public sealed class HrOnboardingClient(HttpClient http, IConfiguration config)
         if (http.BaseAddress is null)
             throw new ExternalServiceException("Services:HrBaseUrl is not configured.", 503);
 
-        // The HR OpenAPI requires Entra ID tokens. Our Registration token is NOT
-        // assumed to be valid for that API. This temporary secret must be replaced
-        // by Entra token acquisition before production deployment.
+        // HR documents Entra ID tokens, but their Postman collection also supports
+        // token-free Development/demo requests. Opt in explicitly and only when
+        // OUR API runs in Development; never silently bypass production authentication.
         var token = config["Hr:EntraAccessToken"];
-        if (string.IsNullOrWhiteSpace(token))
+        var allowDemoWithoutToken = environment.IsDevelopment()
+            && config.GetValue<bool>("Hr:AllowAnonymousInDevelopment");
+        if (string.IsNullOrWhiteSpace(token) && !allowDemoWithoutToken)
             throw new ExternalServiceException(
-                "HR Entra bearer token is not configured (Hr:EntraAccessToken).", 503);
+                "HR Entra bearer token is missing (Hr:EntraAccessToken). " +
+                "For an approved local demo only, enable Hr:AllowAnonymousInDevelopment in Development.", 503);
 
         using var request = new HttpRequestMessage(method, path);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        // If a token is supplied, always send it; never forward the console JWT to HR.
+        if (!string.IsNullOrWhiteSpace(token))
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         if (payload != null)
             request.Content = JsonContent.Create(payload, options: JsonOptions);
 
