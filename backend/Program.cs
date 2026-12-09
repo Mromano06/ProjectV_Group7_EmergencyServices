@@ -1,4 +1,3 @@
-
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.OpenApi;
 using Microsoft.AspNetCore.Mvc;
@@ -20,7 +19,6 @@ var builder = WebApplication.CreateBuilder(args);
 /// <summary>
 /// Main File for our Program
 /// </summary>
-
 
 // When a request body fails validation (e.g. missing a [Required] field),
 // return our shared error shape { error, message, traceId } (SH-I03)
@@ -157,9 +155,6 @@ builder.Services.AddHealthChecks()
     .AddCheck<DatabaseHealthCheck>("database");
 
 
-// TODO: Remove once done
-// Adds tokens automaticall for dev
-builder.Services.AddScoped<IServiceTokenProvider, DevelopmentServiceTokenProvider>();
 
 
 // Where other teams' services live (SH-A03, SH-A06).
@@ -200,7 +195,27 @@ builder.Services.AddHttpClient<IRegistrationLoginClient, RegistrationLoginClient
     http.BaseAddress ??= new Uri(RegistrationLoginClient.DefaultBaseUrl);
 });
 
+// Our Registration service account (SH-S07): the Bearer token sent to Transit, Budget and HR.
+// Logs in with ServiceAccount__Username / ServiceAccount__Password and caches the token until it expires
+// (or uses ServiceAccount__AccessToken if one is pasted in). One shared instance so the token is shared too.
+builder.Services.AddHttpClient(RegistrationServiceTokenProvider.HttpClientName, http =>
+{
+    UseService(http, "Registration");
+    http.BaseAddress ??= new Uri(RegistrationLoginClient.DefaultBaseUrl);
+});
+builder.Services.AddSingleton<IServiceTokenProvider, RegistrationServiceTokenProvider>();
+
 builder.Services.AddScoped<IPatientTransportService, PatientTransportService>();
+
+// HR employee onboarding through their documented direct API (Entra ID bearer token).
+// Existing StaffHrClient remains registered above for the older staffing requests.
+builder.Services.AddHttpClient<HrOnboardingClient>(http =>
+{
+    var url = builder.Configuration["Services:HrBaseUrl"];
+    if (!string.IsNullOrWhiteSpace(url))
+        http.BaseAddress = new Uri(url.EndsWith('/') ? url : url + "/");
+    http.Timeout = TimeSpan.FromSeconds(5); // SH-A07
+});
 
 // Build the application after ALL services have been registered.
 var app = builder.Build();

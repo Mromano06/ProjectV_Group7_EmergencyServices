@@ -27,6 +27,9 @@ import { SEVERITY_LABEL, formatDuration, formatUntil } from '../utils/Labels';
 // appear within 15 seconds without reloading the page.
 export const DATA_POLL_MS = 5000;
 export const WARNING_POLL_MS = 30000;
+const FALLBACK_RELEASE_COUNT = 1;
+
+const hrUnreachable = (e: unknown) => !(e instanceof ApiError) || e.status >= 500;
 
 type NewLog = Omit<LogEntry, 'id'>;
 const MAX_LOGS = 300;
@@ -63,6 +66,7 @@ interface State {
   effects: Effect[];
   nextEffectId: number;
   nextLogId: number;
+  releasedUnitIds: string[]
 }
 
 type Action =
@@ -79,7 +83,8 @@ type Action =
   | { type: 'LOG'; entry: NewLog }
   | { type: 'BUSY'; busy: boolean }
   | { type: 'EFFECTS_TAKEN'; ids: number[] }
-  | { type: 'CLEAR_LOG' };
+  | { type: 'CLEAR_LOG' }
+  | { type: 'RELEASE_UNITS'; ids: string[] };
 
 // Adds entries (given oldest -> newest) to the top of the log
 function withLogs(state: State, entries: NewLog[]): State {
@@ -223,6 +228,9 @@ function reducer(state: State, action: Action): State {
       }
       return { ...state, selectedUnitId: action.id };
     }
+
+    case 'RELEASE_UNITS':
+     return { ...state, releasedUnitIds: [...new Set([...state.releasedUnitIds, ...action.ids])] };
 
     case 'SEND': {
       const { notice, unit, travelMs } = action;
@@ -447,6 +455,7 @@ function createInitialState(): State {
     effects: [],
     nextEffectId: 1,
     nextLogId: 1,
+    releasedUnitIds: [],
   };
 }
 
@@ -495,6 +504,10 @@ interface DispatchStore {
   addTestWarning: () => Promise<void>;
   refresh: () => Promise<void>;
   clearLog: () => void;
+  /** Adds an entry to the event log (e.g. "Road closure sent to Transit"). */
+  logEvent: (entry: Omit<NewLog, 'time'>) => void;
+  requestUnits: (units: Unit[]) => Promise<number>;
+  releasedUnitIds: string[];
 }
 
 const DispatchContext = createContext<DispatchStore | null>(null);
@@ -648,6 +661,40 @@ export function DispatchProvider({ children }: { children: ReactNode }) {
     }
   };
 
+const requestUnits = async (picked: Unit[]) => {
+  const results = await Promise.allSettled(picked.map((u) => emergencyApi.requestUnit(u)));
+  const okIds = picked.filter((_, i) => results[i].status === 'fulfilled').map((u) => u.id);
+  const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+
+  // Nothing got through and every failure looks like "HR is down": release a unit locally.
+  const useFallback =
+    okIds.length === 0 && rejected.length > 0 && rejected.every((r) => hrUnreachable(r.reason));
+  const fallbackIds = useFallback
+    ? picked.slice(0, FALLBACK_RELEASE_COUNT).map((u) => u.id)
+    : [];
+
+  const releaseIds = [...okIds, ...fallbackIds];
+  if (releaseIds.length) dispatch({ type: 'RELEASE_UNITS', ids: releaseIds });
+
+  const errors = [...new Set(rejected.map((r) => messageOf(r.reason)))];
+  if (useFallback) {
+    log({
+      level: 'warning', category: 'unit',
+      message: `HR unreachable: released ${fallbackIds.length} unit(s) locally without HR confirmation`,
+      details: errors,
+    });
+  } else {
+    log({
+      level: rejected.length ? 'warning' : 'success', category: 'unit',
+      message: rejected.length
+        ? `${rejected.length} of ${picked.length} unit requests to HR failed`
+        : `HR released ${picked.length} unit(s)`,
+      details: errors,
+    });
+  }
+  return picked.length - releaseIds.length;   // units that did not get released
+};
+
   const cancelDispatch = (id: number) => dispatch({ type: 'CANCEL', id, now: Date.now() });
 
   const addTestNotice = async () => {
@@ -687,8 +734,9 @@ export function DispatchProvider({ children }: { children: ReactNode }) {
         busy: state.busy,
         selectedNoticeId: state.selectedNoticeId,
         selectedUnitId: state.selectedUnitId,
+        releasedUnitIds: state.releasedUnitIds,
         selectNotice, selectUnit, sendSelected, cancelDispatch, addTestNotice,
-        addTestWarning, refresh, clearLog,
+        addTestWarning, refresh, clearLog, logEvent: log, requestUnits, 
       }}
     >
       {children}
