@@ -9,16 +9,13 @@ import { useState } from 'react';
 import { useAuth } from '../auth/AuthContext';
 import { canManageDispatch, isAdmin } from '../auth/Permissions';
 import { useDispatchStore } from '../state/DispatchContext';
-import type { LogEntry, LogLevel } from '../types/models';
+import type { LogLevel } from '../types/models';
 import { formatClock } from '../utils/Labels';
 import StatsPanel from './StatsPanel';
 import '../styles/Panels.css';
 
 const LEVEL_ICON: Record<LogLevel, string> = { info: '•', success: '✔', warning: '▲', danger: '✖' };
 
-function handleRespond(entry: LogEntry) {
-  console.log('Respond to log entry', entry);
-}
 /**
  * Shows dispatch activity and completion counts for this browser session.
  * The Stats panel displays statistics retrieved from the API.
@@ -91,12 +88,6 @@ export default function LogPanel() {
                 <ul className="log-details">
                   {e.details.map((line, i) => <li key={i}>{line}</li>)}
                 </ul>
-              )}
-
-              {canManage && (
-                <div className="log-actions">
-                  <button className="log-btn" onClick={() => handleRespond(e)}>Respond</button>
-                </div>
               )}
             </li>
           ))}

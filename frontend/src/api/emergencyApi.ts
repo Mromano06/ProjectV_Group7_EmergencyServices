@@ -115,6 +115,13 @@ export interface NearbyRoadClosureDto {
   matchedBy: 'distance' | 'street' | string;
 }
 
+/** Staff counts for one profession, live from HR (ES-FR-026): count = active staff, onDuty = on shift now. */
+export interface StaffCountDto {
+  profession: string;
+  count: number;
+  onDuty: number;
+}
+
 export const emergencyApi = {
   listUnits: () => apiRequest<PagedResult<UnitDto>>('GET', `${BASE}/units?pageSize=100`),
   listStations: () => apiRequest<StationDto[]>('GET', `${BASE}/stations`),
@@ -144,6 +151,8 @@ export const emergencyApi = {
     apiRequest<NearbyRoadClosureDto[]>('GET', `${BASE}/incidents/${incidentId}/road-closures`),
   activeWarnings: () => apiRequest<WeatherWarningDto[]>('GET', `${BASE}/weather-warnings?active=true`),
   getBudget: () => apiRequest<BudgetDto>('GET', `${BASE}/budget`),
+  /** ES-FR-026: staff counts by profession, read live from HR through our API. */
+  staffSummary: () => apiRequest<StaffCountDto[]>('GET', `${BASE}/staff/summary`),
   /** Our API always sends it to Budget as department EMS. */
   submitExpense: (body: { amount: number; description: string }) =>
     apiRequest<ExpenseResultDto>('POST', `${BASE}/budget/expenses`, body),

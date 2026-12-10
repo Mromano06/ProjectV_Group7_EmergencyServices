@@ -16,6 +16,7 @@ import type { Role } from '../types/models';
 // and an Admin can send expenses and funding requests. The API calls are faked.
 const api = vi.hoisted(() => ({
   getBudget: vi.fn(),
+  staffSummary: vi.fn(),
   submitExpense: vi.fn(),
   requestFunding: vi.fn(),
 }));
@@ -31,6 +32,7 @@ const EMS = (allocated: number, spent: number) => ({
 });
 
 beforeEach(() => {
+  api.staffSummary.mockResolvedValue([]);
   api.getBudget.mockResolvedValue(EMS(4500000, 1000));
   api.submitExpense.mockResolvedValue({ approved: true, message: 'Expense approved.', remainingBudget: 4498000 });
   api.requestFunding.mockResolvedValue({ id: 'f1', amount: 50000, reason: 'x', urgent: true, status: 0 });

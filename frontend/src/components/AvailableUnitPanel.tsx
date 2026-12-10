@@ -9,6 +9,7 @@
 import { useAuth } from '../auth/AuthContext';
 import { canManageDispatch } from '../auth/Permissions';
 import { useDispatchStore } from '../state/DispatchContext';
+import HrStaffLine from '../components/HrStaffLine';
 import RequestUnitsDialog from '../components/RequestUnitsDialog';
 import UnitBadge from '../components/UnitBadge';
 import '../styles/Panels.css';
@@ -19,16 +20,17 @@ import '../styles/Panels.css';
  */
 export default function AvailableUnits() {
   const { user } = useAuth();
-  const { units, notices, selectedNoticeId, selectedUnitId, selectUnit, sendSelected, 
-    releasedUnitIds, busy } = useDispatchStore();
+  const { units, notices, selectedNoticeId, selectedUnitId, selectUnit, sendSelected,
+    busy } = useDispatchStore();
   const canManage = canManageDispatch(user.role);
   const canRequestUnits = user.role === 'Admin';
 //  const canRequestUnits = canManage
 
-const released = new Set(releasedUnitIds);
-const available = units
-  .filter((u) => u.active && u.status === 'Available' && released.has(u.id))
-  .sort((a, b) => a.type.localeCompare(b.type) || a.callSign.localeCompare(b.callSign));
+  // Every active, available unit is listed. "Request from HR" only asks HR for more staff
+  // (a hire requisition); it doesn't decide which units dispatchers can see.
+  const available = units
+    .filter((u) => u.active && u.status === 'Available')
+    .sort((a, b) => a.type.localeCompare(b.type) || a.callSign.localeCompare(b.callSign));
 
   const notice = notices.find((n) => n.id === selectedNoticeId) ?? null;
   const selectedUnit = available.find((u) => u.id === selectedUnitId) ?? null;
@@ -45,6 +47,8 @@ const available = units
           </div>
         )}
       </header>
+
+      <HrStaffLine />
 
       <div className={`destination${notice ? '' : ' destination-empty'}`}>
         <span className="destination-label">Destination</span>

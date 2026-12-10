@@ -27,6 +27,7 @@ const api = vi.hoisted(() => ({
   activeWarnings: vi.fn(),
   simulateWarning: vi.fn(),
   getBudget: vi.fn(),
+  staffSummary: vi.fn(),
   submitExpense: vi.fn(),
   requestFunding: vi.fn(),
   reportRoadRestriction: vi.fn(),
@@ -49,6 +50,7 @@ const INCIDENT = {
 const paged = <T,>(items: T[]) => ({ items, page: 1, pageSize: 100, totalCount: items.length });
 
 beforeEach(() => {
+  api.staffSummary.mockResolvedValue([]);
   sessionStorage.clear();
   api.listUnits.mockResolvedValue(paged([ENGINE]));
   api.listStations.mockResolvedValue([STATION]);

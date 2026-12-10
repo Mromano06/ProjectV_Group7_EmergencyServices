@@ -3,16 +3,16 @@ using Microsoft.AspNetCore.Mvc;
 using MyApplication.Api.Dtos;
 using MyApplication.Api.Enums;
 using MyApplication.Api.Services;
+using MyApplication.Api.Integration;
 
 namespace MyApplication.Api.Controllers;
-
-// Matthew Romano - Nov 14th, 2026 - Incident Assignments controllers
 
 /// <summary> incident routes for /incidents/{id}/assignments.</summary>
 [ApiController]
 [Route("api/emergency/v1/incidents/{incidentId:guid}")]
 [Authorize(Roles = "emergency:Admin,emergency:Dispatcher")]
-public sealed class IncidentAssignmentsController(IDispatchService service) : OperationsControllerBase
+public sealed class IncidentAssignmentsController(
+    IDispatchService service, IIncidentService incidents, SecurityCallStatusClient security) : OperationsControllerBase
 {
     /// <summary> Request to get all incident assignments</summary>
     [HttpGet("assignments")]
@@ -28,7 +28,17 @@ public sealed class IncidentAssignmentsController(IDispatchService service) : Op
     /// <returns></returns>
     [HttpPost("assignments")]
     public async Task<IActionResult> Assign(Guid incidentId, AssignUnitsRequest request, CancellationToken ct)
-        => FromService(await service.AssignAsync(incidentId, request, CurrentUserId(), ct));
+    {
+        var result = await service.AssignAsync(incidentId, request, CurrentUserId(), ct);
+        if (result.HttpStatus is >= 200 and < 300)
+        {
+            var incident = await incidents.GetAsync(incidentId, ct);
+            // Only forwarded Security calls have a sourceCallId. The notifier filters the rest.
+            if (incident?.Status == nameof(IncidentStatus.Dispatched))
+                await security.NotifyAsync(incident, ct);
+        }
+        return FromService(result);
+    }
 
     // Below routes may be redundant/unessecary
     // TODO: Implment these featues fully or delete this below

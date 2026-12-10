@@ -28,6 +28,7 @@ const api = vi.hoisted(() => ({
   activeWarnings: vi.fn(),
   simulateWarning: vi.fn(),
   getBudget: vi.fn(),
+  staffSummary: vi.fn(),
   submitExpense: vi.fn(),
   requestFunding: vi.fn(),
 }));
@@ -60,6 +61,10 @@ const paged = <T,>(items: T[]) => ({ items, page: 1, pageSize: 100, totalCount: 
 let incidents: ReturnType<typeof incident>[];
 
 beforeEach(() => {
+  api.staffSummary.mockResolvedValue([
+    { profession: 'Firefighter', count: 2, onDuty: 1 },
+    { profession: 'Paramedic', count: 9, onDuty: 3 },
+  ]);
   travel.ms = 40_000;
   incidents = [incident('inc-1', 'Structure fire'), incident('inc-2', 'Cardiac arrest', 'Medical', 2)];
   api.listUnits.mockImplementation(async () => paged([ENGINE, MEDIC]));
@@ -120,6 +125,17 @@ describe('Dispatch console (talking to the API)', () => {
     showApp();
     await callsLoaded(2);
     expect(screen.getAllByText('No unit sent')).toHaveLength(2);
+  });
+
+  it('shows live staff counts from HR above the units (ES-FR-026)', async () => {
+    showApp();
+    expect(await screen.findByText('HR staff: 2 Firefighters · 9 Paramedics · 4 on duty')).toBeInTheDocument();
+  });
+
+  it('says so when HR staff counts cannot be read', async () => {
+    api.staffSummary.mockRejectedValue(new ApiError(502, 'hr_unavailable', 'HR down'));
+    showApp();
+    expect(await screen.findByText('HR staff counts unavailable')).toBeInTheDocument();
   });
 
   it('lists available units with their station name', async () => {

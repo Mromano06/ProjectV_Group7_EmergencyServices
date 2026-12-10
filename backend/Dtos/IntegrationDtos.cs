@@ -34,5 +34,6 @@ public sealed record StaffChangeRequest(
     Guid? StaffId,
     string? Reason);
 
-// Counts employees per profession
-public sealed record ProfessionCount(string Profession, int Count);
+// Counts employees per profession, from HR's GET /rosters/headcount (one row per HR service).
+// Count = active staff in that service, OnDuty = rostered on shift right now.
+public sealed record ProfessionCount(string Profession, int Count, int OnDuty = 0);
