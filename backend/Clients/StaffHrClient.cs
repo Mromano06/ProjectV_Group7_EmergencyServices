@@ -6,9 +6,24 @@ using MyApplication.Api.Integration;
 
 namespace MyApplication.Api.Clients;
 
-/// <summary>ES-FR-026 / SH-C10/11. Never reads an HR database.</summary>
-public sealed class StaffHrClient(HttpClient http, IServiceTokenProvider tokens)
+/// <summary>
+/// ES-FR-026 / SH-C10/11. Never reads an HR database.
+/// Hire requests use HR's real API (their Postman collection, Dec 2026): POST /requisitions with an
+/// Idempotency-Key header. HR's routes sit at the root of Services:HrBaseUrl, with no "api/hr/v1" prefix.
+/// </summary>
+public sealed class StaffHrClient(HttpClient http, IServiceTokenProvider tokens, IConfiguration config,
+    IHostEnvironment environment)
 {
+    /// <summary>HR's department code for us.</summary>
+    public const string EmsDepartmentCode = "EMS";
+
+    /// <summary>HR's job titles for our professions; override with Hr:RequisitionRoleTitles:{Profession}.</summary>
+    private static readonly Dictionary<string, string> DefaultRoleTitles = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Paramedic"] = "Primary Care Paramedic",
+        ["Firefighter"] = "Firefighter",
+    };
+
     /// <summary>
     /// Gets staff counts based on position (asks staff gateway route)
     /// </summary>
@@ -41,8 +56,26 @@ public sealed class StaffHrClient(HttpClient http, IServiceTokenProvider tokens)
     /// <returns>json results body</returns>
     public async Task<JsonElement> SubmitRequestAsync(StaffChangeRequest body, CancellationToken ct)
     {
-        using var request = await NewRequestAsync(HttpMethod.Post, "api/hr/v1/staff-requests", ct);
-        request.Content = JsonContent.Create(body);
+        // HR raises a termination by its own staff number (STF-0000000), which we don't store.
+        if (!body.Action.Equals("Hire", StringComparison.OrdinalIgnoreCase))
+            throw new ExternalServiceException(
+                "HR terminations need the employee's HR staff number (STF-…); raise them in HR's system.", 422);
+
+        var roleTitle = config[$"Hr:RequisitionRoleTitles:{body.Profession}"];
+        if (string.IsNullOrWhiteSpace(roleTitle) && !DefaultRoleTitles.TryGetValue(body.Profession, out roleTitle))
+            roleTitle = body.Profession;
+
+        using var request = await NewRequestAsync(HttpMethod.Post, "requisitions", ct);
+        // HR refuses a requisition without this header (400); a fresh key per request means a new requisition.
+        request.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString());
+        request.Content = JsonContent.Create(new
+        {
+            type = "Hire",
+            departmentCode = EmsDepartmentCode,
+            roleTitle,
+            positions = 1,
+            reasonCode = "VACANCY",
+        });
         return await SendJsonAsync(request, ct);
     }
 
@@ -57,10 +90,16 @@ public sealed class StaffHrClient(HttpClient http, IServiceTokenProvider tokens)
     private async Task<HttpRequestMessage> NewRequestAsync(HttpMethod method, string path, CancellationToken ct)
     {
         if (http.BaseAddress is null)
-            throw new ExternalServiceException("API gateway URL is not configured.");
-        var token = await tokens.GetTokenAsync(ct);
+            throw new ExternalServiceException("HR's URL is not configured (Services:HrBaseUrl).");
         var request = new HttpRequestMessage(method, path);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        // Same rules as HrOnboardingClient: HR uses Entra ID tokens; for local demos HR also accepts
+        // requests with no token, which we only do when we run in Development and it's switched on.
+        var entraToken = config["Hr:EntraAccessToken"];
+        if (!string.IsNullOrWhiteSpace(entraToken))
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", entraToken);
+        else if (!(environment.IsDevelopment() && config.GetValue<bool>("Hr:AllowAnonymousInDevelopment")))
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await tokens.GetTokenAsync(ct));
         return request;
     }
 

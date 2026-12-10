@@ -148,7 +148,8 @@ public class ExternalServicesApiTests : IClassFixture<EmergencyApiFactory>
     [Trait("Requirement", "SH-C10")]
     public async Task HireRequest_IsForwardedToHr()
     {
-        Gateway.Respond(HttpMethod.Post, "/api/hr/v1/staff-requests", HttpStatusCode.Accepted, new { requestId = Guid.NewGuid() });
+        // HR's real API (their Postman collection): a hire is a requisition.
+        Gateway.Respond(HttpMethod.Post, "/requisitions", HttpStatusCode.Created, new { requisitionNumber = "REQ-0000042" });
 
         var response = await _admin.PostAsJsonAsync("/api/emergency/v1/staff/requests", new
         {
@@ -156,7 +157,12 @@ public class ExternalServicesApiTests : IClassFixture<EmergencyApiFactory>
         });
 
         await response.ExpectAsync(HttpStatusCode.OK);
-        Assert.Contains(Gateway.Requests, r => r.PathAndQuery == "/api/hr/v1/staff-requests" && r.Body!.Contains("Paramedic"));
+        var sent = Assert.Single(Gateway.Requests, r => r.PathAndQuery == "/requisitions");
+        Assert.Equal("POST", sent.Method);
+        Assert.Contains("\"type\":\"Hire\"", sent.Body);
+        Assert.Contains("\"departmentCode\":\"EMS\"", sent.Body);
+        Assert.Contains("\"roleTitle\":\"Primary Care Paramedic\"", sent.Body);
+        Assert.Contains("\"positions\":1", sent.Body);
     }
 
     // TC-API-EXT-08

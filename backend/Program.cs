@@ -13,6 +13,10 @@ using MyApplication.Api.Auth;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.IdentityModel.Tokens;
+using System.Security.Claims;
+using System.Text;
+using MyApplication.Api.Integration;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -102,9 +106,59 @@ builder.Services.AddDbContext<EmergencyDbContext>(options =>
 // local testing, by `dotnet user-jwts create`. Both use the "Authentication:Schemes:Bearer" settings.
 // Optional: Registration's own tokens are also accepted if they ever share a key ("Registration" settings,
 // Auth/RegistrationTokens.cs). Not needed for the console login.
-builder.Services.AddAuthentication().AddJwtBearer();
+// The console's JWT is named as the default scheme so that adding Security's second scheme (below)
+// doesn't leave every [Authorize] endpoint without a default.
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer();
 builder.Services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme,
     o => RegistrationTokens.Accept(o.TokenValidationParameters, builder.Configuration));
+
+// Security's forwarded calls have their own HS256 service JWT, not a console user JWT.
+// Register its separate scheme only when Security gives us the actual shared secret.
+const string securityScheme = "SecurityService";
+var securitySharedSecret = builder.Configuration["Security:Jwt:SharedSecret"];
+var securityJwtConfigured = !string.IsNullOrWhiteSpace(securitySharedSecret);
+if (securityJwtConfigured)
+{
+    if (Encoding.UTF8.GetByteCount(securitySharedSecret!) < 32)
+        throw new InvalidOperationException("Security:Jwt:SharedSecret must be at least 32 UTF-8 bytes for HS256.");
+
+    var issuer = builder.Configuration["Security:Jwt:Issuer"];
+    var audience = builder.Configuration["Security:Jwt:Audience"];
+    builder.Services.AddAuthentication().AddJwtBearer(securityScheme, options =>
+    {
+        options.MapInboundClaims = false;
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuerSigningKey = true,
+            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(securitySharedSecret!)),
+            ValidAlgorithms = [SecurityAlgorithms.HmacSha256],
+            ValidateIssuer = !string.IsNullOrWhiteSpace(issuer),
+            ValidIssuer = issuer,
+            ValidateAudience = !string.IsNullOrWhiteSpace(audience),
+            ValidAudience = audience,
+            ValidateLifetime = true,
+            RequireExpirationTime = true,
+            RequireSignedTokens = true,
+            ClockSkew = TimeSpan.FromSeconds(30)
+        };
+        options.Events = new JwtBearerEvents
+        {
+            OnTokenValidated = context =>
+            {
+                if (context.Principal?.HasClaim("service", "security") != true)
+                {
+                    context.Fail("The Security service claim is required.");
+                }
+                else
+                {
+                    // Server-created identity marker: only the validated Security JWT scheme adds it.
+                    context.Principal.AddIdentity(new ClaimsIdentity(securityScheme));
+                }
+                return Task.CompletedTask;
+            }
+        };
+    });
+}
 
 // Registration's plain roles (Manager, Dispatcher, User) -> our emergency:* roles. See appsettings "RoleMapping".
 builder.Services.AddTransient<IClaimsTransformation, RegistrationRoleMapper>();
@@ -118,11 +172,23 @@ builder.Services.AddLoginRateLimit(); // max 20 sign-in tries a minute (see Auth
 builder.Services.AddAuthorization(options =>
 {
     options.AddPolicy("EmergencyIncidentCreate", policy =>
-        policy.RequireAuthenticatedUser().RequireAssertion(context =>
+    {
+        // Ordinary Emergency users still use the normal JWT scheme.
+        // Security's service token uses its separately validated HS256 scheme.
+        // Only list schemes when Security's is configured; otherwise use the default scheme
+        // (which is also what lets the test suite's own login work).
+        if (securityJwtConfigured)
+        {
+            policy.AuthenticationSchemes.Add(JwtBearerDefaults.AuthenticationScheme);
+            policy.AuthenticationSchemes.Add(securityScheme);
+        }
+        policy.RequireAuthenticatedUser();
+        policy.RequireAssertion(context =>
             context.User.IsInRole("emergency:Admin") ||
             context.User.IsInRole("emergency:Dispatcher") ||
-            // Provisional service credential mapping: Registration must confirm it.
-            context.User.HasClaim("service", "security")));
+            (context.User.HasClaim("service", "security") &&
+             context.User.Identities.Any(i => i.AuthenticationType == securityScheme)));
+    });
 });
 
 
@@ -186,6 +252,10 @@ builder.Services.AddHttpClient<BudgetFinanceClient>(http => UseService(http, "Bu
 
 // HR / Staff (ES-FR-026)
 builder.Services.AddHttpClient<StaffHrClient>(http => UseService(http, "Hr"));
+
+// Security call status callbacks (Security's local API: PUT /api/security/v1/calls/{sourceCallId}/status).
+// Outbound calls need a reachable SecurityBaseUrl; localhost inside Docker is NOT the Windows host.
+builder.Services.AddHttpClient<SecurityCallStatusClient>(http => UseService(http, "Security"));
 
 // Registration: checks usernames and passwords for the console login (SH-S01).
 // Their live API unless Services__RegistrationBaseUrl (REGISTRATION_URL in .env) says otherwise.

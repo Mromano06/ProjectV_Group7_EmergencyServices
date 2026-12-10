@@ -51,13 +51,15 @@ public class IncidentsApiTests : IClassFixture<EmergencyApiFactory>
     // TC-API-INC-02
     [Fact]
     [Trait("Requirement", "SH-C01")]
-    public async Task SecurityServiceAccount_CanForwardA911Call()
+    public async Task ClaimingToBeSecurity_WithoutSecuritysSignedToken_Gets403()
     {
+        // Security's forwarded calls must arrive with Security's own HS256 token (the "SecurityService"
+        // scheme in Program.cs). A login that merely carries the claim service=security is not enough.
         var security = _factory.CreateServiceClient("security");
 
         var response = await security.PostAsJsonAsync(Url, TestData.NewIncident(sourceCallId: Guid.NewGuid()));
 
-        await response.ExpectAsync(HttpStatusCode.Created);
+        await response.ExpectAsync(HttpStatusCode.Forbidden);
     }
 
     // TC-API-INC-03

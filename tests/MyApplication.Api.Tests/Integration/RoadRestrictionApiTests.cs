@@ -113,6 +113,45 @@ public class RoadRestrictionApiTests : IClassFixture<EmergencyApiFactory>
         Assert.Equal("resolved", _factory.Transit.StatusOf(cleared.ClosureId));     // Transit's closure is resolved
     }
 
+    // TC-API-RR-14
+    [Fact]
+    [Trait("Requirement", "ES-FR-015")]
+    public async Task ResolvingTheIncident_AlsoReopensTheRoadAtTransit()
+    {
+        // The card (and its Reopen road button) leaves the console once the incident is resolved,
+        // so the API must reopen the road by itself.
+        var station = await _admin.CreateStationAsync();
+        var unit = await _admin.CreateUnitAsync(station.Id);
+        var incident = await _dispatcher.CreateIncidentAsync();
+        await (await _dispatcher.PostAsJsonAsync(Url(incident.Id), Restriction())).ExpectAsync(HttpStatusCode.OK);
+
+        await _dispatcher.ResolveAsync(incident.Id, unit.Id);
+
+        var resolved = Assert.Single(UpdatesFor(incident.Id));
+        Assert.Equal("resolved", resolved.Update.Status);
+        Assert.Equal("resolved", _factory.Transit.StatusOf(resolved.ClosureId));
+    }
+
+    // TC-API-RR-15
+    [Fact]
+    [Trait("Requirement", "SH-A07")]
+    public async Task ResolvingTheIncident_WhenTransitIsDown_StillResolvesIt()
+    {
+        var station = await _admin.CreateStationAsync();
+        var unit = await _admin.CreateUnitAsync(station.Id);
+        var incident = await _dispatcher.CreateIncidentAsync();
+        await (await _dispatcher.PostAsJsonAsync(Url(incident.Id), Restriction())).ExpectAsync(HttpStatusCode.OK);
+        _factory.Transit.ShouldSucceed = false;
+        try
+        {
+            await _dispatcher.ResolveAsync(incident.Id, unit.Id); // expects 200 for every step
+        }
+        finally
+        {
+            _factory.Transit.ShouldSucceed = true;
+        }
+    }
+
     // TC-API-RR-11
     [Fact]
     [Trait("Requirement", "ES-FR-015")]

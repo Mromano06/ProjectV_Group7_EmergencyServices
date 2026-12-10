@@ -37,6 +37,13 @@ public sealed class IncidentService(EmergencyDbContext db) : IIncidentService
         return incident is null ? null : Detail(incident);
     }
 
+    // Security can retry the same source call without creating a duplicate incident.
+    public Task<Guid?> FindIdBySourceCallIdAsync(Guid sourceCallId, CancellationToken ct) =>
+        db.Incidents.AsNoTracking()
+            .Where(i => i.SourceCallId == sourceCallId)
+            .Select(i => (Guid?)i.Id)
+            .FirstOrDefaultAsync(ct);
+
     public async Task<ServiceResult<IncidentDetailDto>> CreateAsync(IncidentCreateRequest request, Guid userId, CancellationToken ct)
     {
         if (!request.Type.HasValue || !Enum.IsDefined(request.Type.Value) ||
