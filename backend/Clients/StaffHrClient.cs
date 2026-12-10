@@ -25,28 +25,52 @@ public sealed class StaffHrClient(HttpClient http, IServiceTokenProvider tokens,
     };
 
     /// <summary>
-    /// Gets staff counts based on position (asks staff gateway route)
+    /// SH-C11 / ES-FR-026: our staff counts by profession, read live from HR's GET /rosters/headcount.
+    /// HR returns one row per service ({ serviceId, serviceName, departmentCode, active, onDuty });
+    /// we keep the EMS rows and name each by profession. Nothing is stored on our side.
     /// </summary>
     /// <param name="ct">token</param>
-    /// <returns>json results body</returns>
+    /// <returns>one entry per EMS service, e.g. Paramedic 9 active / 0 on duty</returns>
     /// <exception cref="ExternalServiceException"></exception>
     public async Task<IReadOnlyList<ProfessionCount>> GetCountsAsync(CancellationToken ct)
     {
-        using var request = await NewRequestAsync(HttpMethod.Get, "api/hr/v1/staff?department=emergency", ct);
+        using var request = await NewRequestAsync(HttpMethod.Get, "rosters/headcount", ct);
         var root = await SendJsonAsync(request, ct);
-        // Contract adapter assumption: HR returns [{"profession":"Paramedic", ...}, ...]
-        // or {"staff":[...]}. Adapt only this method once HR confirms its payload.
-        JsonElement rows = root;
-        if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("staff", out var staff)) rows = staff;
-        if (rows.ValueKind != JsonValueKind.Array)
-            throw new ExternalServiceException("Unexpected HR staff response schema.", 502);
-        return rows.EnumerateArray()
-            .Select(e => e.TryGetProperty("profession", out var p) ? p.GetString() : null)
-            .Where(p => !string.IsNullOrWhiteSpace(p))
-            .GroupBy(p => p!, StringComparer.OrdinalIgnoreCase)
-            .Select(g => new ProfessionCount(g.Key, g.Count()))
-            .OrderBy(x => x.Profession).ToList();
+        if (root.ValueKind != JsonValueKind.Array)
+            throw new ExternalServiceException("Unexpected HR headcount response.", 502);
+
+        var counts = new List<ProfessionCount>();
+        foreach (var row in root.EnumerateArray())
+        {
+            if (row.ValueKind != JsonValueKind.Object) continue;
+            if (!string.Equals(Text(row, "departmentCode"), EmsDepartmentCode, StringComparison.OrdinalIgnoreCase)) continue;
+            counts.Add(new ProfessionCount(
+                ProfessionFor(Number(row, "serviceId"), Text(row, "serviceName")),
+                Number(row, "active") ?? 0,
+                Number(row, "onDuty") ?? 0));
+        }
+        return counts.OrderBy(c => c.Profession).ToList();
     }
+
+    /// <summary>Our name for an HR service: by the configured service id first, then by its name.</summary>
+    private string ProfessionFor(int? serviceId, string? serviceName)
+    {
+        if (serviceId is int id)
+            foreach (var profession in new[] { "Paramedic", "Firefighter", "Dispatcher" })
+                if (config.GetValue<int?>($"Hr:ServiceIds:{profession}") == id) return profession;
+
+        var name = serviceName ?? "";
+        if (name.Contains("Paramedic", StringComparison.OrdinalIgnoreCase)) return "Paramedic";
+        if (name.Contains("Fire", StringComparison.OrdinalIgnoreCase)) return "Firefighter";
+        if (name.Contains("Dispatch", StringComparison.OrdinalIgnoreCase)) return "Dispatcher";
+        return string.IsNullOrWhiteSpace(name) ? $"HR service {serviceId}" : name;
+    }
+
+    private static string? Text(JsonElement row, string name) =>
+        row.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    private static int? Number(JsonElement row, string name) =>
+        row.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n) ? n : null;
 
     /// <summary>
     /// Handles getting an exisiting request from the staffing client

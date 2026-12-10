@@ -680,15 +680,15 @@ const requestUnits = async (picked: Unit[]) => {
   if (useFallback) {
     log({
       level: 'warning', category: 'unit',
-      message: `HR unreachable: released ${fallbackIds.length} unit(s) locally without HR confirmation`,
+      message: `HR unreachable: staff request not sent`,
       details: errors,
     });
   } else {
     log({
       level: rejected.length ? 'warning' : 'success', category: 'unit',
       message: rejected.length
-        ? `${rejected.length} of ${picked.length} unit requests to HR failed`
-        : `HR released ${picked.length} unit(s)`,
+        ? `${rejected.length} of ${picked.length} staff requests to HR failed`
+        : `HR received ${picked.length} staff request(s)`,
       details: errors,
     });
   }

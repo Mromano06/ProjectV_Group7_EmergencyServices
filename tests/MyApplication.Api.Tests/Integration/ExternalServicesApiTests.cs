@@ -129,18 +129,22 @@ public class ExternalServicesApiTests : IClassFixture<EmergencyApiFactory>
     [Trait("Requirement", "SH-C11")]
     public async Task StaffSummary_CountsHrStaffByProfession()
     {
-        Gateway.Respond(HttpMethod.Get, "/api/hr/v1/staff?department=emergency", HttpStatusCode.OK, new[]
+        // HR's real GET /rosters/headcount shape: one row per service, every department.
+        Gateway.Respond(HttpMethod.Get, "/rosters/headcount", HttpStatusCode.OK, new object[]
         {
-            new { name = "A", profession = "Paramedic" },
-            new { name = "B", profession = "Firefighter" },
-            new { name = "C", profession = "paramedic" }
+            new { serviceId = 1, serviceName = "Paramedic Service", departmentCode = "EMS", active = 9, onDuty = 3 },
+            new { serviceId = 2, serviceName = "Fire & Rescue", departmentCode = "EMS", active = 2, onDuty = 1 },
+            new { serviceId = 3, serviceName = "Emergency Dispatch", departmentCode = "EMS", active = 1, onDuty = 0 },
+            new { serviceId = 7, serviceName = "Bus Operations", departmentCode = "PTR", active = 1, onDuty = 0 },
         });
 
         var counts = await (await _dispatcher.GetAsync("/api/emergency/v1/staff/summary"))
             .ExpectAsync<List<ProfessionCount>>(HttpStatusCode.OK);
 
-        Assert.Equal(1, counts.Single(c => c.Profession == "Firefighter").Count);
-        Assert.Equal(2, counts.Single(c => c.Profession.Equals("Paramedic", StringComparison.OrdinalIgnoreCase)).Count);
+        Assert.Equal(3, counts.Count);                                     // only EMS services
+        Assert.Equal(new ProfessionCount("Paramedic", 9, 3), counts.Single(c => c.Profession == "Paramedic"));
+        Assert.Equal(new ProfessionCount("Firefighter", 2, 1), counts.Single(c => c.Profession == "Firefighter"));
+        Assert.Equal(new ProfessionCount("Dispatcher", 1, 0), counts.Single(c => c.Profession == "Dispatcher"));
     }
 
     // TC-API-EXT-07
@@ -188,7 +192,7 @@ public class ExternalServicesApiTests : IClassFixture<EmergencyApiFactory>
     [Trait("Requirement", "SH-A07")]
     public async Task StaffSummary_WhenHrIsDown_Returns502()
     {
-        Gateway.Respond(HttpMethod.Get, "/api/hr/v1/staff?department=emergency", HttpStatusCode.ServiceUnavailable);
+        Gateway.Respond(HttpMethod.Get, "/rosters/headcount", HttpStatusCode.ServiceUnavailable);
 
         var response = await _dispatcher.GetAsync("/api/emergency/v1/staff/summary");
 
